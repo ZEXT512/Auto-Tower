@@ -1,0 +1,329 @@
+-- Auto Tower V4 (Retry Forever + Auto Next + Loop Queue = ON)
+-- by dx9zxt
+-- Features:
+--   • Retries current wave forever until success
+--   • Auto advance to next wave when passed
+--   • Loop Queue (กลับไป wave แรกหลังจบทั้งหมด)
+--   • Adjustable retry/probe intervals
+--   • UI: drag + toggle (RightShift)
+
+--========== services ==========
+local RS      = game:GetService("ReplicatedStorage")
+local Players = game:GetService("Players")
+local UIS     = game:GetService("UserInputService")
+local Tween   = game:GetService("TweenService")
+local LP      = Players.LocalPlayer
+
+--========== find remote ==========
+local container = RS:WaitForChild("shared/network@eventDefinitions", 30)
+if not container then
+    for _,v in ipairs(RS:GetDescendants()) do
+        if v.Name == "shared/network@eventDefinitions" then container = v break end
+    end
+end
+assert(container, "[AutoTower] eventDefinitions container not found")
+
+local StartRemote = container:WaitForChild("fightBattleTowerWave", 30)
+if not StartRemote then
+    for _,v in ipairs(container:GetDescendants()) do
+        if v:IsA("RemoteEvent") and v.Name:lower():find("fightbattletowerwave") then
+            StartRemote = v; break
+        end
+    end
+end
+assert(StartRemote and StartRemote.IsA and StartRemote:IsA("RemoteEvent"),
+       "[AutoTower] fightBattleTowerWave not found")
+
+--========== config / state ==========
+local cfg = {
+    mapId = "inferno_depths",
+    waveList = {23,24,25},     -- ตัวอย่าง: {2,3,4,5,6,7}
+    checkEvery = 1.0,
+    retryEvery = 1.0,
+    probeEvery = 6.0,
+    startCooldown = 3.0,
+    loopQueue = true     -- เปิด Loop Queue ตั้งแต่เริ่ม
+}
+
+local running       = false
+local currentIndex  = 1
+local lastRetryFire = 0
+local lastProbeFire = 0
+local lastStartFire = 0
+
+--========== helpers ==========
+local function log(msg) print("[AutoTower] "..msg) end
+local function now() return time() end
+local function curWave() return cfg.waveList[currentIndex] end
+local function nextWave() return cfg.waveList[currentIndex+1] end
+
+local function fire(mapId, wave)
+    if now() - lastStartFire < cfg.startCooldown then return end
+    StartRemote:FireServer(mapId, wave)
+    lastStartFire = now()
+end
+
+local function startCurrent()
+    local w = curWave()
+    if not w then
+        if cfg.loopQueue then
+            currentIndex = 1
+            log("LoopQueue: restarting from first wave.")
+            w = curWave()
+        else
+            running = false
+            log("Done: all waves finished.")
+            return
+        end
+    end
+    log(("Start/Retry: %s | wave %d"):format(cfg.mapId, w))
+    fire(cfg.mapId, w)
+end
+
+local function tryAdvance()
+    local wNext = nextWave()
+    if not wNext then
+        if cfg.loopQueue then
+            currentIndex = 0 -- จะ +1 ต่อด้านล่าง
+            wNext = cfg.waveList[1]
+            log("LoopQueue: preparing to loop back.")
+        else
+            return
+        end
+    end
+    log(("Probe next wave -> try %d"):format(wNext))
+    fire(cfg.mapId, wNext)
+    task.delay(0.5, function()
+        currentIndex += 1
+        if not cfg.waveList[currentIndex] and cfg.loopQueue then
+            currentIndex = 1
+            log("LoopQueue: cycling back to first wave.")
+        end
+        log(("Advance -> assume Wave %d started"):format(curWave() or wNext))
+        task.delay(1.0, function()
+            if running and curWave() then startCurrent() end
+        end)
+    end)
+end
+
+--========== core loop ==========
+task.spawn(function()
+    while true do
+        if running then
+            if now() - lastRetryFire >= cfg.retryEvery then
+                lastRetryFire = now()
+                startCurrent()
+            end
+            if nextWave() and (now() - lastProbeFire >= cfg.probeEvery) then
+                lastProbeFire = now()
+                tryAdvance()
+            elseif not nextWave() and cfg.loopQueue and (now() - lastProbeFire >= cfg.probeEvery) then
+                lastProbeFire = now()
+                tryAdvance()
+            end
+        end
+        task.wait(cfg.checkEvery)
+    end
+end)
+
+--========== UI ==========
+local ScreenGui = Instance.new("ScreenGui")
+ScreenGui.ResetOnSpawn = false
+ScreenGui.Name = "AT_Retry_UI"
+pcall(function() ScreenGui.Parent = game:GetService("CoreGui") end)
+if not ScreenGui.Parent then ScreenGui.Parent = LP:WaitForChild("PlayerGui") end
+
+local Frame = Instance.new("Frame")
+Frame.Size = UDim2.fromOffset(330, 250)
+Frame.Position = UDim2.new(0.05, 0, 0.25, 0)
+Frame.BackgroundColor3 = Color3.fromRGB(25,25,32)
+Frame.BorderSizePixel = 0
+Frame.Parent = ScreenGui
+Instance.new("UICorner", Frame).CornerRadius = UDim.new(0,10)
+
+local Title = Instance.new("TextLabel", Frame)
+Title.BackgroundTransparency = 1
+Title.Position = UDim2.fromOffset(10, 6)
+Title.Size = UDim2.fromOffset(300, 24)
+Title.Font = Enum.Font.GothamBold
+Title.TextSize = 18
+Title.TextXAlignment = Enum.TextXAlignment.Left
+Title.TextColor3 = Color3.fromRGB(255,140,100)
+Title.Text = "Auto Tower V4 (Loop Enabled)"
+
+local Status = Instance.new("TextLabel", Frame)
+Status.BackgroundTransparency = 1
+Status.Position = UDim2.fromOffset(10, 32)
+Status.Size = UDim2.fromOffset(300, 20)
+Status.Font = Enum.Font.Gotham
+Status.TextSize = 14
+Status.TextXAlignment = Enum.TextXAlignment.Left
+Status.TextColor3 = Color3.fromRGB(220,220,230)
+Status.Text = "Status: OFF"
+
+local MapBox = Instance.new("TextBox", Frame)
+MapBox.PlaceholderText = "map id (e.g., inferno_depths)"
+MapBox.Text = cfg.mapId
+MapBox.Size = UDim2.fromOffset(300, 26)
+MapBox.Position = UDim2.fromOffset(10, 60)
+MapBox.Font = Enum.Font.Gotham
+MapBox.TextSize = 14
+MapBox.TextColor3 = Color3.fromRGB(230,230,230)
+MapBox.BackgroundColor3 = Color3.fromRGB(40,40,52)
+MapBox.ClearTextOnFocus = false
+Instance.new("UICorner", MapBox).CornerRadius = UDim.new(0,6)
+
+local WaveBox = Instance.new("TextBox", Frame)
+WaveBox.PlaceholderText = "waves (e.g., 2 3 4 5 6 7)"
+WaveBox.Text = "1"
+WaveBox.Size = UDim2.fromOffset(300, 26)
+WaveBox.Position = UDim2.fromOffset(10, 96)
+WaveBox.Font = Enum.Font.Gotham
+WaveBox.TextSize = 14
+WaveBox.TextXAlignment = Enum.TextXAlignment.Left
+WaveBox.BackgroundColor3 = Color3.fromRGB(40,40,52)
+WaveBox.TextColor3 = Color3.fromRGB(230,230,230)
+WaveBox.ClearTextOnFocus = false
+Instance.new("UICorner", WaveBox).CornerRadius = UDim.new(0,6)
+
+local StartBtn = Instance.new("TextButton", Frame)
+StartBtn.Text = "Start"
+StartBtn.Size = UDim2.fromOffset(100, 30)
+StartBtn.Position = UDim2.fromOffset(10, 134)
+StartBtn.Font = Enum.Font.GothamBold
+StartBtn.TextSize = 14
+StartBtn.BackgroundColor3 = Color3.fromRGB(60,90,70)
+StartBtn.TextColor3 = Color3.fromRGB(240,240,240)
+Instance.new("UICorner", StartBtn).CornerRadius = UDim.new(0,8)
+
+local ToggleBtn = Instance.new("TextButton", Frame)
+ToggleBtn.Text = "Auto: OFF"
+ToggleBtn.Size = UDim2.fromOffset(100, 30)
+ToggleBtn.Position = UDim2.fromOffset(120, 134)
+ToggleBtn.Font = Enum.Font.GothamBold
+ToggleBtn.TextSize = 14
+ToggleBtn.BackgroundColor3 = Color3.fromRGB(75,55,55)
+ToggleBtn.TextColor3 = Color3.fromRGB(240,240,240)
+Instance.new("UICorner", ToggleBtn).CornerRadius = UDim.new(0,8)
+
+local LoopBtn = Instance.new("TextButton", Frame)
+LoopBtn.Text = "Loop: ON"
+LoopBtn.Size = UDim2.fromOffset(100, 30)
+LoopBtn.Position = UDim2.fromOffset(230, 134)
+LoopBtn.Font = Enum.Font.GothamBold
+LoopBtn.TextSize = 14
+LoopBtn.BackgroundColor3 = Color3.fromRGB(55,85,65)
+LoopBtn.TextColor3 = Color3.fromRGB(240,240,240)
+Instance.new("UICorner", LoopBtn).CornerRadius = UDim.new(0,8)
+
+local RetryBox = Instance.new("TextBox", Frame)
+RetryBox.PlaceholderText = "retryEvery (sec)"
+RetryBox.Text = tostring(cfg.retryEvery)
+RetryBox.Size = UDim2.fromOffset(145, 26)
+RetryBox.Position = UDim2.fromOffset(10, 170)
+RetryBox.Font = Enum.Font.Gotham
+RetryBox.TextSize = 14
+RetryBox.TextXAlignment = Enum.TextXAlignment.Left
+RetryBox.BackgroundColor3 = Color3.fromRGB(40,40,52)
+RetryBox.TextColor3 = Color3.fromRGB(230,230,230)
+RetryBox.ClearTextOnFocus = false
+Instance.new("UICorner", RetryBox).CornerRadius = UDim.new(0,6)
+
+local ProbeBox = Instance.new("TextBox", Frame)
+ProbeBox.PlaceholderText = "probeEvery (sec)"
+ProbeBox.Text = tostring(cfg.probeEvery)
+ProbeBox.Size = UDim2.fromOffset(145, 26)
+ProbeBox.Position = UDim2.fromOffset(175, 170)
+ProbeBox.Font = Enum.Font.Gotham
+ProbeBox.TextSize = 14
+ProbeBox.TextXAlignment = Enum.TextXAlignment.Left
+ProbeBox.BackgroundColor3 = Color3.fromRGB(40,40,52)
+ProbeBox.TextColor3 = Color3.fromRGB(230,230,230)
+ProbeBox.ClearTextOnFocus = false
+Instance.new("UICorner", ProbeBox).CornerRadius = UDim.new(0,6)
+
+local Hint = Instance.new("TextLabel", Frame)
+Hint.BackgroundTransparency = 1
+Hint.Position = UDim2.fromOffset(10, 205)
+Hint.Size = UDim2.fromOffset(300, 28)
+Hint.Font = Enum.Font.Gotham
+Hint.TextSize = 13
+Hint.TextXAlignment = Enum.TextXAlignment.Left
+Hint.TextColor3 = Color3.fromRGB(200,200,210)
+Hint.Text = "RightShift: toggle menu | Auto retry + auto next + loop"
+
+-- drag window
+do
+    local dragging, startPos, startInput
+    Title.InputBegan:Connect(function(inp)
+        if inp.UserInputType == Enum.UserInputType.MouseButton1 then
+            dragging = true
+            startPos = Frame.Position
+            startInput = inp
+            inp.Changed:Connect(function()
+                if inp.UserInputState == Enum.UserInputState.End then dragging=false end
+            end)
+        end
+    end)
+    UIS.InputChanged:Connect(function(inp)
+        if dragging and inp.UserInputType == Enum.UserInputType.MouseMovement then
+            local delta = inp.Position - startInput.Position
+            Frame.Position = UDim2.new(startPos.X.Scale, startPos.X.Offset + delta.X, startPos.Y.Scale, startPos.Y.Offset + delta.Y)
+        end
+    end)
+end
+
+-- toggle menu
+UIS.InputBegan:Connect(function(inp,gp)
+    if gp then return end
+    if inp.KeyCode == Enum.KeyCode.RightShift then
+        Frame.Visible = not Frame.Visible
+    end
+end)
+
+-- refresh config
+local function refreshConfig()
+    cfg.mapId = MapBox.Text ~= "" and MapBox.Text or cfg.mapId
+    cfg.waveList = {}
+    for num in string.gmatch(WaveBox.Text,"%d+") do
+        table.insert(cfg.waveList, tonumber(num))
+    end
+    if #cfg.waveList == 0 then table.insert(cfg.waveList, 1) end
+    cfg.retryEvery = tonumber(RetryBox.Text) or cfg.retryEvery
+    cfg.probeEvery = tonumber(ProbeBox.Text) or cfg.probeEvery
+    currentIndex, lastRetryFire, lastProbeFire, lastStartFire = 1, 0, 0, 0
+end
+
+-- buttons
+StartBtn.MouseButton1Click:Connect(function()
+    refreshConfig()
+    running = true
+    Status.Text = "Status: ON"
+    ToggleBtn.Text = "Auto: ON"
+    ToggleBtn.BackgroundColor3 = Color3.fromRGB(55,85,65)
+    startCurrent()
+end)
+
+ToggleBtn.MouseButton1Click:Connect(function()
+    running = not running
+    ToggleBtn.Text = running and "Auto: ON" or "Auto: OFF"
+    ToggleBtn.BackgroundColor3 = running and Color3.fromRGB(55,85,65) or Color3.fromRGB(75,55,55)
+    Status.Text = "Status: "..(running and "ON" or "OFF")
+    if running and lastStartFire == 0 then startCurrent() end
+end)
+
+LoopBtn.MouseButton1Click:Connect(function()
+    cfg.loopQueue = not cfg.loopQueue
+    LoopBtn.Text = cfg.loopQueue and "Loop: ON" or "Loop: OFF"
+    LoopBtn.BackgroundColor3 = cfg.loopQueue and Color3.fromRGB(55,85,65) or Color3.fromRGB(75,55,55)
+    log("LoopQueue toggled -> "..tostring(cfg.loopQueue))
+end)
+
+-- intro
+Frame.Visible = false
+Frame.Position = UDim2.new(0.05, -20, 0.25, 0)
+Frame.Visible = true
+Tween:Create(Frame, TweenInfo.new(0.25, Enum.EasingStyle.Quad, Enum.EasingDirection.Out),
+    {Position = UDim2.new(0.05, 0, 0.25, 0)}):Play()
+
+log("Loaded. Type waves like: 2 3 4 5 6 7; Start -> retries forever; loops when done.")
